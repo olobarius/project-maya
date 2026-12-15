@@ -28,12 +28,13 @@ inline std::FILE* file() {
 
 inline bool on() { return file() != nullptr; }
 
-/// Appends the last of y's T rows (dim floats each, on any GPU) as one record; waits for stream s first.
+/// Appends the last of y's T rows (dim floats each, on any GPU) as one record; waits for stream s first (outside
+/// the lock).
 inline void put(const float* y, int T, int dim, cudaStream_t s) {
     std::FILE* f = file();
     if (f == nullptr || y == nullptr || T <= 0 || dim <= 0) return;
-    static std::mutex mu;
-    std::lock_guard<std::mutex> lock(mu);
+    // (the wait and the read-back before the lock: a thread waiting on its stream under the lock can hold up another
+    //  engine thread whose work that stream needs - DeepSeek's --tp 2 pairs hung so; the lock only orders the records)
     std::vector<float> row((size_t) dim);
     if (cudaStreamSynchronize(s) != cudaSuccess ||
         cudaMemcpy(row.data(), y + (size_t) (T - 1) * (size_t) dim, (size_t) dim * sizeof(float),
@@ -41,6 +42,8 @@ inline void put(const float* y, int T, int dim, cudaStream_t s) {
         std::fprintf(stderr, "MAYA_ABLATE_CAPTURE: a row could not be read back\n");
         return;
     }
+    static std::mutex mu;
+    std::lock_guard<std::mutex> lock(mu);
     const int32_t h[2] = {(int32_t) T, (int32_t) dim};
     std::fwrite(h, sizeof(int32_t), 2, f);
     std::fwrite(row.data(), sizeof(float), (size_t) dim, f);
